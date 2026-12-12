@@ -17,4 +17,7 @@ const donationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+donationSchema.index({ status: 1, month: -1, createdAt: -1 });
+donationSchema.index({ requestedBy: 1, status: 1 });
+
 module.exports = mongoose.model('Donation', donationSchema);

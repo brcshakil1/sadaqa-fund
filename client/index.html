@@ -1,17 +1,30 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#24492f" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/png" href="/favicon.png" />
+    <!-- Apply the saved theme BEFORE the page paints, so there is no white flash in dark mode -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('sadaqah-theme');
+          if (t === 'dark' || t === 'light') {
+            document.documentElement.setAttribute('data-theme', t);
+            if (t === 'dark') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#090d0b');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:wght@500;600;700&family=Noto+Sans+Bengali:wght@400;600&display=swap"
       rel="stylesheet"
     />
-    <title>Sadaqa Fund</title>
+    <title>Sadaqah Fund</title>
   </head>
   <body>
     <div id="root"></div>

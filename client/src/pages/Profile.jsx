@@ -2,7 +2,7 @@ import { useState } from 'react';
 import api, { errMsg } from '../api.js';
 import { useAuth } from '../AuthContext.jsx';
 import Avatar from '../components/Avatar.jsx';
-import { resizeImage } from '../utils.js';
+import { resizeImage, taka } from '../utils.js';
 
 export default function Profile() {
   const { user, setUser } = useAuth();
@@ -33,7 +33,7 @@ export default function Profile() {
     setMsg(null);
     try {
       const r = await api.put('/users/me', form);
-      setUser(r.data);
+      setUser((u) => ({ ...u, ...r.data }));
       setMsg({ type: 'ok', text: 'Profile saved' });
     } catch (e2) {
       setMsg({ type: 'error', text: errMsg(e2) });
@@ -57,6 +57,7 @@ export default function Profile() {
       <h1>My profile</h1>
       <p className="muted">
         ID: <strong>{user.userId}</strong> · <span className={'pill ' + user.role}>{user.role}</span>
+        {user.monthlyAmount > 0 && <> · Monthly amount: <strong>{taka(user.monthlyAmount)}</strong></>}
       </p>
 
       <form className="card" onSubmit={save}>

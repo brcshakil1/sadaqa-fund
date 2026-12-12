@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext.jsx';
 import { errMsg } from '../api.js';
+import ThemeToggle from '../components/ThemeToggle.jsx';
 
 export default function Login() {
   const { user, login } = useAuth();
@@ -30,9 +31,10 @@ export default function Login() {
 
   return (
     <div className="login-bg">
+      <ThemeToggle className="login-theme" />
       <form className="login-card" onSubmit={submit}>
-        <img className="login-logo" src="/logo-icon.png" alt="" />
-        <div className="login-title">SADAQA <b>FUND</b></div>
+        <img className="login-logo" src="/logo-icon.png" alt="Sadaqah Fund logo" />
+        <div className="login-title"><span className="w1">SADAQAH</span> <b>FUND</b></div>
         <div className="login-quote">Charity does not decrease wealth.</div>
         <div className="sub">Log in with the ID your admin gave you.</div>
 

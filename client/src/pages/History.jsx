@@ -1,206 +1,240 @@
-import { useEffect, useState } from 'react';
-import api, { errMsg } from '../api.js';
+import { useState } from 'react';
+import api, { errMsg, getCached } from '../api.js';
 import { useAuth } from '../AuthContext.jsx';
+import { useAsync } from '../hooks.js';
 import Avatar from '../components/Avatar.jsx';
-import { downloadHistoryPdf, tk } from '../pdf.js';
-import { dateLabel, downloadCSV, monthLabel, taka } from '../utils.js';
+import Icon from '../components/Icon.jsx';
+import MonthPicker from '../components/MonthPicker.jsx';
+import Pager from '../components/Pager.jsx';
+import { ErrorBox, SkRows } from '../components/Feedback.jsx';
+import { currentMonth, dateLabel, downloadCSV, monthLabel, taka, yearOptions } from '../utils.js';
 
-const thisYear = new Date().getFullYear();
-const YEARS = Array.from({ length: thisYear - 2019 }, (_, i) => String(thisYear - i)); // newest first
-
+const PAGE = 25;
+const YEARS = yearOptions().map(String);
 const typeText = (t) => (t === 'monthly' ? 'Monthly' : 'Extra');
+const entryText = (p) => (p.source === 'admin' ? 'Admin' : 'Member');
 const pill = (cls, text) => <span className={'pill ' + cls}>{text}</span>;
+
+// Turns raw records into table rows. Used for the page on screen AND for the PDF / CSV download.
+function buildRows(tab, items) {
+  if (tab === 'collected') {
+    return items.map((p) => ({
+      key: p._id,
+      raw: [monthLabel(p.month), p.member ? p.member.name : '-', typeText(p.type), p.toAdmin ? p.toAdmin.name : '-', entryText(p), p.amount],
+      cells: [
+        monthLabel(p.month),
+        p.member ? p.member.name : '-',
+        pill(p.type, typeText(p.type)),
+        p.toAdmin ? p.toAdmin.name : '-',
+        pill(p.source === 'admin' ? 'admin' : 'member', entryText(p)),
+        taka(p.amount),
+      ],
+    }));
+  }
+  return items.map((d) => ({
+    key: d._id,
+    raw: [monthLabel(d.month), d.recipientName, d.recipientAddress || '-', d.reason || '-', d.requestedBy ? d.requestedBy.name : '-', d.amount],
+    cells: [monthLabel(d.month), d.recipientName, d.recipientAddress || '-', d.reason || '-', d.requestedBy ? d.requestedBy.name : '-', taka(d.amount)],
+  }));
+}
+
+const HEADS = {
+  collected: ['Month', 'Member', 'Type', 'To admin', 'Entry', 'Amount'],
+  given: ['Month', 'Given to', 'Address', 'Reason', 'Requested by', 'Amount'],
+  mine: ['Date', 'What', 'Month', 'Amount', 'Status'],
+};
+const META = {
+  collected: { title: 'Sadaqah received', slug: 'received', empty: 'No confirmed Sadaqah for these filters', amountIdx: 5 },
+  given: { title: 'Donations given', slug: 'donations', empty: 'No donations given for these filters', amountIdx: 5 },
+  mine: { title: 'My activity', slug: 'my-activity', empty: 'Nothing here for these filters', amountIdx: 3 },
+};
 
 export default function History() {
   const { user } = useAuth();
   const [tab, setTab] = useState('collected');
 
-  // Period: all time, one year, or a range of months (From - To)
+  // Period: all time, one year, one month, or a range of months
   const [mode, setMode] = useState('all');
-  const [year, setYear] = useState(String(thisYear));
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [monthSel, setMonthSel] = useState(currentMonth());
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [memberId, setMemberId] = useState('');
   const [type, setType] = useState('');
-
-  const [people, setPeople] = useState([]);
-  const [payments, setPayments] = useState([]);
-  const [donations, setDonations] = useState([]);
-  const [minePay, setMinePay] = useState([]);
-  const [mineDon, setMineDon] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState('');
+  const [source, setSource] = useState('');
+  const [pageState, setPageState] = useState({ key: '', page: 1 });
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlErr, setDlErr] = useState('');
 
   const rangeBad = mode === 'range' && from && to && from > to;
 
-  // people list (for the member filter) + my own activity: loaded once
-  useEffect(() => {
-    Promise.all([api.get('/users'), api.get('/payments/mine'), api.get('/donations/mine')])
-      .then(([u, p, d]) => {
-        setPeople(u.data);
-        setMinePay(p.data);
-        setMineDon(d.data);
-      })
-      .catch((e) => setErr(errMsg(e)));
-  }, []);
+  // Any filter change goes back to page 1 (without a second request)
+  const filterKey = JSON.stringify([tab, mode, year, monthSel, from, to, memberId, type, source]);
+  const page = pageState.key === filterKey ? pageState.page : 1;
+  const setPage = (p) => setPageState({ key: filterKey, page: p });
 
-  // everyone's confirmed records: reloaded whenever a filter changes
-  useEffect(() => {
-    if (rangeBad) {
-      setPayments([]);
-      setDonations([]);
-      setLoading(false);
-      setErr('The "From" month must come before the "To" month.');
-      return undefined;
-    }
-    let alive = true;
-    setErr('');
-    setLoading(true);
-    const base = {};
-    if (mode === 'year') base.year = year;
-    if (mode === 'range') {
-      if (from) base.from = from;
-      if (to) base.to = to;
-    }
-    if (memberId) base.member = memberId;
-    Promise.all([
-      api.get('/payments', { params: { ...base, ...(type ? { type } : {}) } }),
-      api.get('/donations', { params: base }),
-    ])
-      .then(([a, b]) => {
-        if (!alive) return;
-        setPayments(a.data);
-        setDonations(b.data);
-      })
-      .catch((e) => alive && setErr(errMsg(e)))
-      .finally(() => alive && setLoading(false));
-    return () => {
-      alive = false;
-    };
-  }, [mode, year, from, to, memberId, type]); // eslint-disable-line react-hooks/exhaustive-deps
+  const base = {};
+  if (mode === 'year') base.year = year;
+  if (mode === 'month') base.month = monthSel;
+  if (mode === 'range') {
+    if (from) base.from = from;
+    if (to) base.to = to;
+  }
+  if (memberId) base.member = memberId;
 
-  const reset = () => {
-    setMode('all');
-    setYear(String(thisYear));
-    setFrom('');
-    setTo('');
-    setMemberId('');
-    setType('');
-  };
+  const people = useAsync(() => getCached('/users'), []);
+
+  // Only the open tab is fetched, and only one page of it
+  const list = useAsync(() => {
+    if (rangeBad) return Promise.reject(new Error('The "From" month must come before the "To" month.'));
+    if (tab === 'mine') {
+      return Promise.all([getCached('/payments/mine'), getCached('/donations/mine')]).then(([pay, don]) => ({ tab, pay, don }));
+    }
+    if (tab === 'collected') {
+      return getCached('/payments', { ...base, ...(type ? { type } : {}), ...(source ? { source } : {}), page, limit: PAGE }).then((d) => ({ tab, ...d }));
+    }
+    return getCached('/donations', { ...base, page, limit: PAGE }).then((d) => ({ tab, ...d }));
+  }, [filterKey, page]);
+
+  const ready = list.data && list.data.tab === tab ? list.data : null;
+  const meta = META[tab];
 
   const inPeriod = (m) => {
     if (mode === 'year') return m.startsWith(year + '-');
+    if (mode === 'month') return m === monthSel;
     if (mode === 'range') return (!from || m >= from) && (!to || m <= to);
     return true;
   };
 
-  // ----- what the current tab shows (also what gets downloaded) -----
-  let view;
-  if (tab === 'collected') {
-    view = {
-      title: 'Sadaqah received',
-      slug: 'received',
-      head: ['Month', 'Member', 'Type', 'To admin', 'Amount'],
-      amountIdx: 4,
-      empty: 'No confirmed Sadaqah for these filters',
-      rows: payments.map((p) => ({
-        key: p._id,
-        raw: [monthLabel(p.month), p.member ? p.member.name : '-', typeText(p.type), p.toAdmin ? p.toAdmin.name : '-', p.amount],
-        cells: [monthLabel(p.month), p.member ? p.member.name : '-', pill(p.type, typeText(p.type)), p.toAdmin ? p.toAdmin.name : '-', taka(p.amount)],
-      })),
-      total: payments.reduce((s, p) => s + p.amount, 0),
-    };
-  } else if (tab === 'given') {
-    view = {
-      title: 'Donations given',
-      slug: 'donations',
-      head: ['Month', 'Given to', 'Address', 'Reason', 'Requested by', 'Amount'],
-      amountIdx: 5,
-      empty: 'No donations given for these filters',
-      rows: donations.map((d) => ({
-        key: d._id,
-        raw: [monthLabel(d.month), d.recipientName, d.recipientAddress || '-', d.reason || '-', d.requestedBy ? d.requestedBy.name : '-', d.amount],
-        cells: [monthLabel(d.month), d.recipientName, d.recipientAddress || '-', d.reason || '-', d.requestedBy ? d.requestedBy.name : '-', taka(d.amount)],
-      })),
-      total: donations.reduce((s, d) => s + d.amount, 0),
-    };
-  } else {
-    const merged = [
-      ...minePay.filter((p) => inPeriod(p.month)).map((p) => ({
-        id: p._id, date: p.createdAt, what: `Sadaqah (${typeText(p.type)}) to ${p.toAdmin ? p.toAdmin.name : '-'}`, month: p.month, amount: p.amount, status: p.status,
-      })),
-      ...mineDon.filter((d) => inPeriod(d.month)).map((d) => ({
-        id: d._id, date: d.createdAt, what: `Donation request: ${d.recipientName}`, month: d.month, amount: d.amount, status: d.status,
-      })),
-    ].sort((a, b) => new Date(b.date) - new Date(a.date));
-    view = {
-      title: 'My activity',
-      slug: 'my-activity',
-      head: ['Date', 'What', 'Month', 'Amount', 'Status'],
-      amountIdx: 3,
-      empty: 'Nothing here for these filters',
-      rows: merged.map((r) => ({
+  // ----- rows shown on screen -----
+  let rows = [];
+  let total = 0; // number of records
+  let sums = null;
+  if (ready) {
+    if (tab === 'mine') {
+      const merged = [
+        ...ready.pay.filter((p) => inPeriod(p.month)).map((p) => ({
+          id: p._id, date: p.createdAt, what: `Sadaqah (${typeText(p.type)}) to ${p.toAdmin ? p.toAdmin.name : '-'}${p.source === 'admin' ? ' - recorded by admin' : ''}`, month: p.month, amount: p.amount, status: p.status,
+        })),
+        ...ready.don.filter((d) => inPeriod(d.month)).map((d) => ({
+          id: d._id, date: d.createdAt, what: `Donation request: ${d.recipientName}`, month: d.month, amount: d.amount, status: d.status,
+        })),
+      ].sort((a, b) => new Date(b.date) - new Date(a.date));
+      rows = merged.map((r) => ({
         key: r.id,
         raw: [dateLabel(r.date), r.what, monthLabel(r.month), r.amount, r.status],
         cells: [dateLabel(r.date), r.what, monthLabel(r.month), taka(r.amount), pill(r.status, r.status)],
-      })),
-      total: null,
-    };
+      }));
+      total = rows.length;
+    } else {
+      rows = buildRows(tab, ready.items);
+      total = ready.total;
+      sums = ready.sums;
+    }
   }
 
-  // ----- text describing the filters (used in the PDF and in file names) -----
-  const memberName = (people.find((p) => p._id === memberId) || {}).name;
+  // ----- text describing the filters (PDF and file names) -----
+  const memberName = ((people.data || []).find((p) => p._id === memberId) || {}).name;
   let periodText = 'All time';
   let periodSlug = 'all-time';
   if (mode === 'year') {
     periodText = `Year ${year}`;
     periodSlug = year;
+  } else if (mode === 'month') {
+    periodText = monthLabel(monthSel);
+    periodSlug = monthSel;
   } else if (mode === 'range') {
     periodText = `${from ? monthLabel(from) : 'The beginning'} to ${to ? monthLabel(to) : 'now'}`;
     periodSlug = `${from || 'start'}-to-${to || 'now'}`;
   }
-  const filterParts = [
-    `Period: ${periodText}`,
-    ...(tab !== 'mine' ? [`Member: ${memberName || 'All members'}`] : []),
-    ...(tab === 'collected' ? [`Type: ${type ? typeText(type) : 'Monthly + Extra'}`] : []),
+  const filters = [
+    ['Period', periodText],
+    ...(tab !== 'mine' ? [['Member', memberName || 'All members']] : []),
+    ...(tab === 'collected' ? [['Type', type ? typeText(type) : 'Monthly + Extra']] : []),
+    ...(tab === 'collected' && source ? [['Entry', source === 'admin' ? 'Entered by admin' : 'Submitted by member']] : []),
   ];
-  const fileBase = ['sadaqa', view.slug, periodSlug, memberName && tab !== 'mine' ? memberName.replace(/\s+/g, '-').toLowerCase() : '']
+  const fileBase = ['sadaqah', meta.slug, periodSlug, memberName && tab !== 'mine' ? memberName.replace(/\s+/g, '-').toLowerCase() : '']
     .filter(Boolean)
     .join('-');
 
-  // When no single member is chosen, the Sadaqah PDF also lists each member's total
-  const extraTables = [];
-  if (tab === 'collected' && !memberId && payments.length) {
-    const byMember = {};
-    payments.forEach((p) => {
-      const n = p.member ? p.member.name : '-';
-      byMember[n] = (byMember[n] || 0) + p.amount;
-    });
-    extraTables.push({
-      title: 'Total by member',
-      head: ['Member', 'Total Sadaqah'],
-      body: Object.entries(byMember)
-        .sort((a, b) => b[1] - a[1])
-        .map(([n, t]) => [n, tk(t)]),
-    });
-  }
+  // Downloads cover EVERY record that matches the filters, not only the page on screen
+  const loadAllRows = async () => {
+    if (tab === 'mine') return { rows, total: null, items: null };
+    if (tab === 'collected') {
+      const r = await api.get('/payments', { params: { ...base, ...(type ? { type } : {}), ...(source ? { source } : {}) } });
+      return { rows: buildRows('collected', r.data), items: r.data };
+    }
+    const r = await api.get('/donations', { params: base });
+    return { rows: buildRows('given', r.data), items: r.data };
+  };
 
-  const pdf = () =>
-    downloadHistoryPdf({
-      title: view.title,
-      filterText: filterParts.join('   |   '),
-      head: view.head,
-      body: view.rows.map((r) => r.raw.map((c, i) => (i === view.amountIdx ? tk(c) : c))),
-      total: view.total,
-      extraTables,
-      filename: `${fileBase}.pdf`,
-    }).catch((e) => setErr(errMsg(e)));
-  const csv = () => downloadCSV(`${fileBase}.csv`, view.head, view.rows.map((r) => r.raw));
+  const download = async (kind) => {
+    setDlErr('');
+    setDlBusy(true);
+    try {
+      const all = await loadAllRows();
+      if (kind === 'csv') {
+        downloadCSV(`${fileBase}.csv`, HEADS[tab], all.rows.map((r) => r.raw));
+        return;
+      }
+      const { downloadPdf, tk } = await import('../pdf.js');
+      const sum = all.rows.reduce((s, r) => s + (Number(r.raw[meta.amountIdx]) || 0), 0);
 
-  const filtersActive = mode !== 'all' || memberId || type;
-  const monthlySum = payments.filter((p) => p.type === 'monthly').reduce((s, p) => s + p.amount, 0);
-  const extraSum = payments.filter((p) => p.type === 'extra').reduce((s, p) => s + p.amount, 0);
-  const others = people.filter((p) => p._id !== user._id);
+      const extraTables = [];
+      if (tab === 'collected' && !memberId && all.items && all.items.length) {
+        const byMember = {};
+        all.items.forEach((p) => {
+          const n = p.member ? p.member.name : '-';
+          byMember[n] = (byMember[n] || 0) + p.amount;
+        });
+        extraTables.push({
+          title: 'Total by member',
+          head: ['Member', 'Total Sadaqah'],
+          body: Object.entries(byMember).sort((a, b) => b[1] - a[1]).map(([n, t]) => [n, tk(t)]),
+          numCols: [1],
+        });
+      }
+
+      const summary = [{ label: 'Records', value: String(all.rows.length) }];
+      if (tab !== 'mine') summary.push({ label: tab === 'collected' ? 'Total received' : 'Total given', value: tk(sum), accent: true });
+      if (tab === 'collected' && all.items) {
+        const m = all.items.filter((p) => p.type === 'monthly').reduce((a, p) => a + p.amount, 0);
+        summary.push({ label: 'Monthly', value: tk(m) }, { label: 'Extra', value: tk(sum - m) });
+      }
+
+      await downloadPdf({
+        title: meta.title,
+        filters,
+        summary,
+        head: HEADS[tab],
+        body: all.rows.map((r) => r.raw.map((c, i) => (i === meta.amountIdx && tab !== 'mine' ? tk(c) : tab === 'mine' && i === 3 ? tk(c) : c))),
+        numCols: [meta.amountIdx],
+        total: tab === 'mine' ? null : sum,
+        extraTables,
+        orientation: tab === 'given' ? 'landscape' : 'portrait',
+        filename: `${fileBase}.pdf`,
+      });
+    } catch (e) {
+      setDlErr(errMsg(e));
+    } finally {
+      setDlBusy(false);
+    }
+  };
+
+  const reset = () => {
+    setMode('all');
+    setYear(String(new Date().getFullYear()));
+    setMonthSel(currentMonth());
+    setFrom('');
+    setTo('');
+    setMemberId('');
+    setType('');
+    setSource('');
+  };
+
+  const filtersActive = mode !== 'all' || memberId || type || source;
+  const others = (people.data || []).filter((p) => p._id !== user._id);
+  const showing = list.loading && ready; // old rows stay visible, dimmed, while new ones load
 
   return (
     <>
@@ -226,6 +260,7 @@ export default function History() {
             <select id="f-period" value={mode} onChange={(e) => setMode(e.target.value)}>
               <option value="all">All time</option>
               <option value="year">One year</option>
+              <option value="month">One month</option>
               <option value="range">From month - To month</option>
             </select>
           </div>
@@ -239,15 +274,22 @@ export default function History() {
             </div>
           )}
 
+          {mode === 'month' && (
+            <div>
+              <label>Month</label>
+              <MonthPicker value={monthSel} onChange={(v) => v && setMonthSel(v)} />
+            </div>
+          )}
+
           {mode === 'range' && (
             <>
               <div>
-                <label htmlFor="f-from">From month</label>
-                <input id="f-from" type="month" value={from} onChange={(e) => setFrom(e.target.value)} />
+                <label>From month</label>
+                <MonthPicker value={from} onChange={setFrom} allowEmpty label="From month" />
               </div>
               <div>
-                <label htmlFor="f-to">To month</label>
-                <input id="f-to" type="month" value={to} onChange={(e) => setTo(e.target.value)} />
+                <label>To month</label>
+                <MonthPicker value={to} onChange={setTo} allowEmpty label="To month" />
               </div>
             </>
           )}
@@ -266,80 +308,101 @@ export default function History() {
           )}
 
           {tab === 'collected' && (
-            <div>
-              <label htmlFor="f-type">Type</label>
-              <select id="f-type" value={type} onChange={(e) => setType(e.target.value)}>
-                <option value="">Monthly + Extra</option>
-                <option value="monthly">Monthly Sadaqah</option>
-                <option value="extra">Extra / other</option>
-              </select>
-            </div>
+            <>
+              <div>
+                <label htmlFor="f-type">Type</label>
+                <select id="f-type" value={type} onChange={(e) => setType(e.target.value)}>
+                  <option value="">Monthly + Extra</option>
+                  <option value="monthly">Monthly Sadaqah</option>
+                  <option value="extra">Extra / other</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="f-src">Entry</label>
+                <select id="f-src" value={source} onChange={(e) => setSource(e.target.value)}>
+                  <option value="">Admin + member entries</option>
+                  <option value="admin">Entered by an admin</option>
+                  <option value="member">Submitted by the member</option>
+                </select>
+              </div>
+            </>
           )}
         </div>
 
         {mode === 'range' && <div className="note-text" style={{ marginTop: 10 }}>Leave one month empty to include everything before or after the other.</div>}
 
         <div className="filter-actions">
-          {filtersActive ? <button className="btn ghost small" onClick={reset}>Clear filters</button> : <span className="note-text">Showing everything</span>}
+          {filtersActive ? <button className="btn plain small" onClick={reset}>Clear filters</button> : <span className="note-text">Showing everything</span>}
           <span className="spacer" />
-          <button className="btn small" onClick={pdf} disabled={loading || !view.rows.length}>⬇ Download PDF</button>
-          <button className="btn gold small" onClick={csv} disabled={loading || !view.rows.length}>⬇ Download Excel (CSV)</button>
+          <button className="btn small" onClick={() => download('pdf')} disabled={dlBusy || !ready || !total}>
+            <Icon name="download" /> {dlBusy ? 'Preparing...' : 'PDF'}
+          </button>
+          <button className="btn gold small" onClick={() => download('csv')} disabled={dlBusy || !ready || !total}>
+            <Icon name="download" /> Excel (CSV)
+          </button>
         </div>
       </div>
 
-      {err && <div className="alert error" style={{ marginTop: 0, marginBottom: 14 }}>{err}</div>}
+      <ErrorBox error={list.error || dlErr || people.error} onRetry={list.error ? list.retry : undefined} />
 
-      <div className="summary-strip">
-        <span className="chip"><b>{view.rows.length}</b> records</span>
-        {view.total !== null && <span className="chip">Total <b>{taka(view.total)}</b></span>}
-        {tab === 'collected' && view.rows.length > 0 && (
+      <div className="summary-strip" style={{ marginTop: list.error || dlErr ? 14 : 0 }}>
+        {ready && (
           <>
-            <span className="chip">Monthly <b>{taka(monthlySum)}</b></span>
-            <span className="chip">Extra <b>{taka(extraSum)}</b></span>
+            <span className="chip"><b>{total}</b> records</span>
+            {sums && <span className="chip green">Total <b>{taka(sums.all)}</b></span>}
+            {tab === 'collected' && total > 0 && (
+              <>
+                <span className="chip">Monthly <b>{taka(sums.monthly)}</b></span>
+                <span className="chip">Extra <b>{taka(sums.extra)}</b></span>
+              </>
+            )}
           </>
         )}
         {tab !== 'mine' && memberId && memberName && (
           <span className="chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Avatar user={people.find((p) => p._id === memberId)} size={22} /> {memberName}
+            <Avatar user={(people.data || []).find((p) => p._id === memberId)} size={22} /> {memberName}
           </span>
         )}
       </div>
 
       <div className="card">
-        {loading ? (
-          <div className="empty">Loading...</div>
+        {!ready ? (
+          list.error ? <div className="empty">Could not load the records.</div> : <SkRows rows={6} />
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {view.head.map((h, i) => (
-                    <th key={h} className={i === view.amountIdx ? 'num' : ''}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {view.rows.map((r) => (
-                  <tr key={r.key}>
-                    {r.cells.map((c, i) => (
-                      <td key={i} className={i === view.amountIdx ? 'num' : ''}>{c}</td>
+          <>
+            <div className={'table-wrap' + (showing ? ' is-loading' : '')}>
+              <table>
+                <thead>
+                  <tr>
+                    {HEADS[tab].map((h, i) => (
+                      <th key={h} className={i === meta.amountIdx ? 'num' : ''}>{h}</th>
                     ))}
                   </tr>
-                ))}
-                {!view.rows.length && (
-                  <tr><td colSpan={view.head.length} className="empty">{view.empty}</td></tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.key}>
+                      {r.cells.map((c, i) => (
+                        <td key={i} className={i === meta.amountIdx ? 'num' : ''}>{c}</td>
+                      ))}
+                    </tr>
+                  ))}
+                  {!rows.length && (
+                    <tr><td colSpan={HEADS[tab].length} className="empty">{meta.empty}</td></tr>
+                  )}
+                </tbody>
+                {rows.length > 0 && sums && (
+                  <tfoot>
+                    <tr>
+                      <td colSpan={HEADS[tab].length - 1}>Total (all {total} records)</td>
+                      <td className="num">{taka(sums.all)}</td>
+                    </tr>
+                  </tfoot>
                 )}
-              </tbody>
-              {view.rows.length > 0 && view.total !== null && (
-                <tfoot>
-                  <tr>
-                    <td colSpan={view.head.length - 1}>Total</td>
-                    <td className="num">{taka(view.total)}</td>
-                  </tr>
-                </tfoot>
-              )}
-            </table>
-          </div>
+              </table>
+            </div>
+            {tab !== 'mine' && <Pager page={ready.page} pages={ready.pages} total={ready.total} limit={PAGE} onPage={setPage} busy={list.loading} />}
+          </>
         )}
       </div>
     </>

@@ -3,7 +3,7 @@ const Donation = require('../models/Donation');
 const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { auth, adminOnly } = require('../middleware/auth');
-const { wrap, httpError, isMonth, periodFilter, parseAmount, getBalance } = require('../utils/helpers');
+const { wrap, httpError, isMonth, periodFilter, parseAmount, toObjectId, pageParams, getBalance } = require('../utils/helpers');
 
 router.use(auth);
 
@@ -45,7 +45,7 @@ router.post(
 router.get(
   '/mine',
   wrap(async (req, res) => {
-    res.json(await populate(Donation.find({ requestedBy: req.user._id }).sort({ createdAt: -1 }).limit(200)));
+    res.json(await populate(Donation.find({ requestedBy: req.user._id }).sort({ createdAt: -1 }).limit(200).lean()));
   })
 );
 
@@ -55,21 +55,34 @@ router.get(
   adminOnly,
   wrap(async (req, res) => {
     res.json(
-      await populate(Donation.find({ status: 'pending', requestedBy: { $ne: req.user._id } }).sort({ createdAt: 1 }))
+      await populate(Donation.find({ status: 'pending', requestedBy: { $ne: req.user._id } }).sort({ createdAt: 1 }).lean())
     );
   })
 );
 
 // All approved donations (visible to everyone in the fund).
-// Filters: ?year=YYYY  ?monthNum=MM  ?month=YYYY-MM  ?member=<id of who requested it>
+// Filters: ?year=YYYY  ?monthNum=MM  ?month=YYYY-MM  ?from=&to=  ?member=<id of who requested it>
+// Without ?page: a plain array (old behaviour). With ?page=1&limit=25:
+//   { items, page, limit, total, pages, sums: { all } }   (sums cover every matching record)
 router.get(
   '/',
   wrap(async (req, res) => {
     const filter = { status: 'approved' };
     const period = periodFilter(req.query);
     if (period) filter.month = period;
-    if (req.query.member) filter.requestedBy = req.query.member;
-    res.json(await populate(Donation.find(filter).sort({ month: -1, createdAt: -1 }).limit(3000)));
+    if (req.query.member) filter.requestedBy = toObjectId(String(req.query.member), 'member');
+    const sort = { month: -1, createdAt: -1, _id: -1 };
+
+    if (!req.query.page) {
+      return res.json(await populate(Donation.find(filter).sort(sort).limit(5000).lean()));
+    }
+    const { page, limit, skip } = pageParams(req.query);
+    const [items, agg] = await Promise.all([
+      populate(Donation.find(filter).sort(sort).skip(skip).limit(limit).lean()),
+      Donation.aggregate([{ $match: filter }, { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
+    ]);
+    const total = agg[0] ? agg[0].count : 0;
+    res.json({ items, page, limit, total, pages: Math.max(1, Math.ceil(total / limit)), sums: { all: agg[0] ? agg[0].total : 0 } });
   })
 );
 

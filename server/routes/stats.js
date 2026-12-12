@@ -2,8 +2,9 @@ const router = require('express').Router();
 const Payment = require('../models/Payment');
 const Donation = require('../models/Donation');
 const User = require('../models/User');
-const { auth } = require('../middleware/auth');
-const { wrap, httpError, isMonth, sum, getBalance } = require('../utils/helpers');
+const { auth, adminOnly } = require('../middleware/auth');
+const { r2, memberMonth, indexPayments } = require('../utils/monthly');
+const { wrap, httpError, isMonth, getBalance } = require('../utils/helpers');
 
 router.use(auth);
 
@@ -12,63 +13,180 @@ const checkMonth = (m) => {
   return m || null;
 };
 
-// Per-member totals: all-time, selected month, monthly-type vs extra-type
-const memberStats = async (month) => {
-  const users = await User.find({ active: true }).select('name userId photo role profession').sort({ name: 1 });
-  const rows = await Payment.aggregate([
-    { $match: { status: 'approved' } },
-    { $group: { _id: { m: '$member', t: '$type', mo: '$month' }, total: { $sum: '$amount' } } },
+const isPaidStatus = (st) => st === 'paid' || st === 'extra' || st === 'no-target';
+
+// Two small aggregations feed the whole dashboard. Everything else is worked out in memory.
+//   pRows: approved Sadaqah grouped by member + type + month
+//   dRows: approved donations (money given out) grouped by month
+const loadTotals = async () => {
+  const [pRows, dRows] = await Promise.all([
+    Payment.aggregate([
+      { $match: { status: 'approved' } },
+      { $group: { _id: { m: '$member', t: '$type', mo: '$month' }, total: { $sum: '$amount' } } },
+    ]),
+    Donation.aggregate([{ $match: { status: 'approved' } }, { $group: { _id: '$month', total: { $sum: '$amount' } } }]),
   ]);
-  const map = {};
-  for (const r of rows) {
-    const id = String(r._id.m);
-    const s = (map[id] = map[id] || { total: 0, monthTotal: 0, monthlyTotal: 0, extraTotal: 0, paidMonthly: false });
-    s.total += r.total;
-    if (r._id.t === 'monthly') s.monthlyTotal += r.total;
-    else s.extraTotal += r.total;
-    if (month && r._id.mo === month) {
-      s.monthTotal += r.total;
-      if (r._id.t === 'monthly') s.paidMonthly = true;
-    }
-  }
-  return users.map((u) => ({
-    _id: u._id,
-    userId: u.userId,
-    name: u.name,
-    photo: u.photo,
-    role: u.role,
-    profession: u.profession,
-    ...(map[String(u._id)] || { total: 0, monthTotal: 0, monthlyTotal: 0, extraTotal: 0, paidMonthly: false }),
-  }));
+  return { pRows, dRows };
 };
+
+const buildSummary = ({ pRows, dRows }, month) => {
+  let collected = 0;
+  let donated = 0;
+  let monthlyType = 0;
+  let extraType = 0;
+  let monthCollected = 0;
+  let monthDonated = 0;
+  const byMonth = {};
+  const slot = (m) => byMonth[m] || (byMonth[m] = { month: m, collected: 0, donated: 0 });
+
+  for (const r of pRows) {
+    collected += r.total;
+    if (r._id.t === 'monthly') monthlyType += r.total;
+    else extraType += r.total;
+    if (month && r._id.mo === month) monthCollected += r.total;
+    slot(r._id.mo).collected += r.total;
+  }
+  for (const r of dRows) {
+    donated += r.total;
+    if (month && r._id === month) monthDonated += r.total;
+    slot(r._id).donated += r.total;
+  }
+  const monthly = Object.values(byMonth).sort((a, b) => b.month.localeCompare(a.month)).slice(0, 12);
+  return { collected, donated, balance: collected - donated, monthCollected, monthDonated, monthlyType, extraType, monthly };
+};
+
+// Per-member totals: all-time, selected month, monthly-type vs extra-type, plus the monthly target
+// (expected / donated / extra / shortfall / status) for the selected month.
+const buildMembers = (users, pRows, month) => {
+  const idx = indexPayments(pRows);
+  return users.map((u) => {
+    const months = idx.get(String(u._id)) || {};
+    let monthlyTotal = 0;
+    let extraTotal = 0;
+    for (const m of Object.values(months)) {
+      monthlyTotal += m.monthly;
+      extraTotal += m.extra;
+    }
+    const inMonth = (month && months[month]) || { monthly: 0, extra: 0 };
+    const mm = memberMonth({ expected: u.monthlyAmount, monthlyPaid: inMonth.monthly, extraPaid: inMonth.extra });
+    return {
+      _id: u._id,
+      userId: u.userId,
+      name: u.name,
+      photo: u.photo,
+      role: u.role,
+      profession: u.profession,
+      monthlyAmount: u.monthlyAmount || 0,
+      total: monthlyTotal + extraTotal,
+      monthTotal: mm.donated,
+      monthlyTotal,
+      extraTotal,
+      // kept for older screens: "did they pay their monthly Sadaqah this month"
+      paidMonthly: mm.status === 'no-target' ? inMonth.monthly > 0 : isPaidStatus(mm.status),
+      expected: mm.expected,
+      donated: mm.donated,
+      extra: mm.extra,
+      shortfall: mm.shortfall,
+      status: mm.status,
+    };
+  });
+};
+
+const activeUsers = () =>
+  User.find({ active: { $ne: false } }).select('name userId photo role profession monthlyAmount').sort({ name: 1 }).lean();
 
 router.get(
   '/summary',
   wrap(async (req, res) => {
     const month = checkMonth(req.query.month);
-    const base = await getBalance();
-    const [monthCollected, monthDonated, monthlyType, extraType, pc, dc] = await Promise.all([
-      month ? sum(Payment, { status: 'approved', month }) : 0,
-      month ? sum(Donation, { status: 'approved', month }) : 0,
-      sum(Payment, { status: 'approved', type: 'monthly' }),
-      sum(Payment, { status: 'approved', type: 'extra' }),
-      Payment.aggregate([{ $match: { status: 'approved' } }, { $group: { _id: '$month', total: { $sum: '$amount' } } }]),
-      Donation.aggregate([{ $match: { status: 'approved' } }, { $group: { _id: '$month', total: { $sum: '$amount' } } }]),
-    ]);
-
-    const byMonth = {};
-    pc.forEach((r) => ((byMonth[r._id] = byMonth[r._id] || { month: r._id, collected: 0, donated: 0 }).collected = r.total));
-    dc.forEach((r) => ((byMonth[r._id] = byMonth[r._id] || { month: r._id, collected: 0, donated: 0 }).donated = r.total));
-    const monthly = Object.values(byMonth).sort((a, b) => b.month.localeCompare(a.month)).slice(0, 12);
-
-    res.json({ ...base, monthCollected, monthDonated, monthlyType, extraType, monthly });
+    res.json(buildSummary(await loadTotals(), month));
   })
 );
 
 router.get(
   '/members',
   wrap(async (req, res) => {
-    res.json(await memberStats(checkMonth(req.query.month)));
+    const month = checkMonth(req.query.month);
+    const [totals, users] = await Promise.all([loadTotals(), activeUsers()]);
+    res.json(buildMembers(users, totals.pRows, month));
+  })
+);
+
+// Home page: the summary and the member table in ONE request (they used to be two)
+router.get(
+  '/dashboard',
+  wrap(async (req, res) => {
+    const month = checkMonth(req.query.month);
+    const [totals, users] = await Promise.all([loadTotals(), activeUsers()]);
+    res.json({ summary: buildSummary(totals, month), members: buildMembers(users, totals.pRows, month) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// ADMIN: who donated in one month and who did not.
+//   GET /api/stats/monthly-report?month=YYYY-MM
+// Always returns every member (the app has a few dozen at most), so searching and the
+// "donated / not donated" filter work instantly in the browser without more requests.
+// "Donated" means at least one confirmed payment of any type in that month.
+// ---------------------------------------------------------------------------
+router.get(
+  '/monthly-report',
+  adminOnly,
+  wrap(async (req, res) => {
+    const month = checkMonth(req.query.month);
+    if (!month) throw httpError(400, 'Choose a month');
+
+    const [users, pRows, pendRows] = await Promise.all([
+      User.find({}).select('name userId role monthlyAmount profession active').sort({ name: 1 }).lean(),
+      Payment.aggregate([
+        { $match: { status: 'approved', month } },
+        { $group: { _id: { m: '$member', t: '$type', mo: '$month' }, total: { $sum: '$amount' } } },
+      ]),
+      Payment.aggregate([
+        { $match: { status: 'pending', month } },
+        { $group: { _id: '$member', total: { $sum: '$amount' } } },
+      ]),
+    ]);
+
+    const idx = indexPayments(pRows);
+    const pending = new Map(pendRows.map((r) => [String(r._id), r.total]));
+
+    const rows = [];
+    for (const u of users) {
+      const paid = (idx.get(String(u._id)) || {})[month] || { monthly: 0, extra: 0 };
+      const mm = memberMonth({ expected: u.monthlyAmount, monthlyPaid: paid.monthly, extraPaid: paid.extra });
+      // Disabled accounts only appear if they still gave something this month (so the totals add up)
+      const isActive = u.active !== false;
+      if (!isActive && mm.donated <= 0) continue;
+      rows.push({
+        _id: u._id,
+        userId: u.userId,
+        name: u.name,
+        role: u.role,
+        profession: u.profession || '',
+        active: isActive,
+        monthlyAmount: u.monthlyAmount || 0,
+        ...mm,
+        pending: r2(pending.get(String(u._id)) || 0),
+      });
+    }
+
+    const active = rows.filter((r) => r.active);
+    const sumOf = (list, k) => r2(list.reduce((s, r) => s + r[k], 0));
+    const summary = {
+      month,
+      totalMembers: active.length,
+      donatedCount: active.filter((r) => r.donated > 0).length,
+      notDonatedCount: active.filter((r) => r.donated <= 0).length,
+      fullyPaidCount: active.filter((r) => r.status === 'paid' || r.status === 'extra').length,
+      partialCount: active.filter((r) => r.status === 'partial').length,
+      totalCollected: sumOf(rows, 'donated'), // everything confirmed in the month
+      totalExpected: sumOf(active, 'expected'),
+      totalExtra: sumOf(rows, 'extra'),
+      totalShortfall: sumOf(active, 'shortfall'),
+      pendingAmount: sumOf(rows, 'pending'),
+    };
+    res.json({ month, generatedAt: new Date().toISOString(), summary, rows });
   })
 );
 

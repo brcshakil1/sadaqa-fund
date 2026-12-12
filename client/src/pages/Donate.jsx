@@ -1,17 +1,15 @@
-import { useEffect, useState } from 'react';
-import api, { errMsg } from '../api.js';
+import { useState } from 'react';
+import api, { errMsg, getCached } from '../api.js';
+import { useAsync } from '../hooks.js';
+import MonthPicker from '../components/MonthPicker.jsx';
+import { ErrorBox, SkRows } from '../components/Feedback.jsx';
 import { currentMonth, dateLabel, monthLabel, taka } from '../utils.js';
 
 export default function Donate() {
-  const [mine, setMine] = useState([]);
   const [form, setForm] = useState({ amount: '', month: currentMonth(), recipientName: '', recipientAddress: '', reason: '' });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
-
-  const load = () => api.get('/donations/mine').then((r) => setMine(r.data)).catch(() => {});
-  useEffect(() => {
-    load();
-  }, []);
+  const mine = useAsync(() => getCached('/donations/mine'), []);
 
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
@@ -23,7 +21,7 @@ export default function Donate() {
       await api.post('/donations', form);
       setMsg({ type: 'ok', text: 'Request sent. The amount leaves the fund only after an admin approves it.' });
       setForm({ ...form, amount: '', recipientName: '', recipientAddress: '', reason: '' });
-      load();
+      mine.reload();
     } catch (e2) {
       setMsg({ type: 'error', text: errMsg(e2) });
     } finally {
@@ -35,7 +33,7 @@ export default function Donate() {
     if (!window.confirm('Cancel this request?')) return;
     try {
       await api.delete(`/donations/${id}`);
-      load();
+      mine.reload();
     } catch (e) {
       setMsg({ type: 'error', text: errMsg(e) });
     }
@@ -54,20 +52,20 @@ export default function Donate() {
       <form className="card" onSubmit={submit}>
         <div className="row two">
           <div>
-            <label>Amount (৳)</label>
-            <input type="number" min="1" step="any" value={form.amount} onChange={set('amount')} required />
+            <label htmlFor="d-amt">Amount (৳)</label>
+            <input id="d-amt" type="number" inputMode="decimal" min="1" step="any" value={form.amount} onChange={set('amount')} required />
           </div>
           <div>
             <label>Month</label>
-            <input type="month" value={form.month} onChange={set('month')} required />
+            <MonthPicker value={form.month} onChange={(v) => setForm({ ...form, month: v })} />
           </div>
         </div>
-        <label>Donate to (name)</label>
-        <input value={form.recipientName} onChange={set('recipientName')} required />
-        <label>Address</label>
-        <input value={form.recipientAddress} onChange={set('recipientAddress')} />
-        <label>Reason</label>
-        <textarea value={form.reason} onChange={set('reason')} placeholder="Why does this person need help?" />
+        <label htmlFor="d-name">Donate to (name)</label>
+        <input id="d-name" value={form.recipientName} onChange={set('recipientName')} required />
+        <label htmlFor="d-addr">Address</label>
+        <input id="d-addr" value={form.recipientAddress} onChange={set('recipientAddress')} />
+        <label htmlFor="d-why">Reason</label>
+        <textarea id="d-why" value={form.reason} onChange={set('reason')} placeholder="Why does this person need help?" />
         {msg && <div className={'alert ' + msg.type}>{msg.text}</div>}
         <div className="actions">
           <button className="btn" disabled={busy}>{busy ? 'Sending...' : 'Submit request'}</button>
@@ -76,37 +74,42 @@ export default function Donate() {
 
       <div className="card">
         <h2>My donation requests</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Date</th><th>Month</th><th>To</th><th>Reason</th><th className="num">Amount</th><th>Status</th><th></th></tr>
-            </thead>
-            <tbody>
-              {mine.map((d) => (
-                <tr key={d._id}>
-                  <td>{dateLabel(d.createdAt)}</td>
-                  <td>{monthLabel(d.month)}</td>
-                  <td>
-                    {d.recipientName}
-                    {d.recipientAddress && <div className="note-text">{d.recipientAddress}</div>}
-                  </td>
-                  <td>{d.reason || '-'}</td>
-                  <td className="num">{taka(d.amount)}</td>
-                  <td>
-                    <span className={'pill ' + d.status}>{d.status}</span>
-                    {d.reviewNote && <div className="note-text">{d.reviewNote}</div>}
-                  </td>
-                  <td>
-                    {d.status === 'pending' && (
-                      <button type="button" className="btn small ghost" onClick={() => cancel(d._id)}>Cancel</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-              {!mine.length && <tr><td colSpan="7" className="empty">No requests yet</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        <ErrorBox error={mine.error} onRetry={mine.retry} />
+        {!mine.data && !mine.error ? (
+          <SkRows rows={3} />
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Month</th><th>To</th><th>Reason</th><th className="num">Amount</th><th>Status</th><th></th></tr>
+              </thead>
+              <tbody>
+                {(mine.data || []).map((d) => (
+                  <tr key={d._id}>
+                    <td>{dateLabel(d.createdAt)}</td>
+                    <td>{monthLabel(d.month)}</td>
+                    <td>
+                      {d.recipientName}
+                      {d.recipientAddress && <div className="note-text">{d.recipientAddress}</div>}
+                    </td>
+                    <td>{d.reason || '-'}</td>
+                    <td className="num">{taka(d.amount)}</td>
+                    <td>
+                      <span className={'pill ' + d.status}>{d.status}</span>
+                      {d.reviewNote && <div className="note-text">{d.reviewNote}</div>}
+                    </td>
+                    <td>
+                      {d.status === 'pending' && (
+                        <button type="button" className="btn small plain" onClick={() => cancel(d._id)}>Cancel</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {mine.data && !mine.data.length && <tr><td colSpan="7" className="empty">No requests yet</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </>
   );

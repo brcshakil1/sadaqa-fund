@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Payment = require('../models/Payment');
 const Donation = require('../models/Donation');
 
@@ -45,6 +46,28 @@ const parseAmount = (v) => {
   return Math.round(n * 100) / 100;
 };
 
+// Monthly target for a member. 0 means "not set". Rejects negatives and nonsense.
+const parseMonthlyAmount = (v) => {
+  if (v === undefined || v === null || v === '') return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw httpError(400, 'Monthly amount must be 0 or more');
+  if (n > 10000000) throw httpError(400, 'Monthly amount is too large');
+  return Math.round(n * 100) / 100;
+};
+
+// MongoDB ids sent by the browser: check the shape, then convert (aggregate() does not auto-convert strings)
+const toObjectId = (v, label = 'value') => {
+  if (typeof v !== 'string' || !/^[a-f\d]{24}$/i.test(v)) throw httpError(400, `Invalid ${label}`);
+  return new mongoose.Types.ObjectId(v);
+};
+
+// ?page=1&limit=25  ->  { page, limit, skip }
+const pageParams = (q, defLimit = 25, maxLimit = 100) => {
+  const page = Math.max(1, parseInt(q.page, 10) || 1);
+  const limit = Math.min(maxLimit, Math.max(1, parseInt(q.limit, 10) || defLimit));
+  return { page, limit, skip: (page - 1) * limit };
+};
+
 // Only accept small image data-URLs for profile pictures
 const cleanPhoto = (p) =>
   typeof p === 'string' && p.startsWith('data:image/') && p.length < 300000 ? p : '';
@@ -66,4 +89,16 @@ const getBalance = async () => {
   return { collected, donated, balance: collected - donated };
 };
 
-module.exports = { wrap, httpError, isMonth, periodFilter, parseAmount, cleanPhoto, sum, getBalance };
+module.exports = {
+  wrap,
+  httpError,
+  isMonth,
+  periodFilter,
+  parseAmount,
+  parseMonthlyAmount,
+  toObjectId,
+  pageParams,
+  cleanPhoto,
+  sum,
+  getBalance,
+};

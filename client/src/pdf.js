@@ -6,11 +6,23 @@ import { banglaImage, banglaTableHooks, hasBangla, loadBanglaFont } from './bang
 // jsPDF's built-in font has no "৳" glyph, so PDFs use "Tk"
 export const tk = (n) => 'Tk ' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
-const GREEN = [36, 73, 47];
-const GOLD = [176, 141, 60];
-const GOLD_SOFT = [247, 238, 214];
+// Sadaqah Fund report palette: white page, black text, fresh green, a little gold
+const C = {
+  green: [28, 120, 48],
+  greenDark: [13, 85, 38],
+  ink: [11, 17, 13],
+  muted: [102, 117, 108],
+  gold: [176, 141, 60],
+  goldDark: [135, 106, 31],
+  goldSoft: [250, 243, 223],
+  zebra: [243, 249, 245],
+  line: [222, 230, 225],
+  white: [255, 255, 255],
+};
+const M = 14; // page margin in mm (A4)
+const TAGLINE = 'Charity does not decrease wealth.';
 
-// Load the emblem so it can be printed at the top of every PDF. If it fails, the PDF still works without it.
+// The emblem, printed at the top of the first page. If it fails to load the PDF still works.
 const loadLogo = () =>
   new Promise((resolve) => {
     const img = new Image();
@@ -29,120 +41,308 @@ const loadLogo = () =>
     img.src = '/logo-icon.png';
   });
 
-// Logo + title + info lines + gold divider. Returns the y position where content can start.
-function drawHeader(doc, logo, title, lines) {
+// Brand block, report title and date. Returns the y position where the next block starts.
+function drawHeader(doc, logo, title) {
   const pageW = doc.internal.pageSize.getWidth();
-  let off = 0;
+
+  // top band: green with a thin gold edge
+  doc.setFillColor(...C.green);
+  doc.rect(0, 0, pageW, 3.2, 'F');
+  doc.setFillColor(...C.gold);
+  doc.rect(0, 3.2, pageW, 0.8, 'F');
+
+  let tx = M;
   if (logo) {
-    const h = 20;
+    const h = 22;
     const w = (h * logo.w) / logo.h;
-    doc.addImage(logo.data, 'PNG', 14, 9, w, h);
-    off = w + 5;
+    doc.addImage(logo.data, 'PNG', M, 10, w, h);
+    tx = M + w + 5;
   }
-  doc.setFontSize(18);
-  doc.setTextColor(...GREEN);
-  doc.text(title, 14 + off, 18);
 
-  const maxW = pageW - 28 - off;
-  doc.setFontSize(10);
-  doc.setTextColor(80);
-  let y = 18;
-  lines.filter(Boolean).forEach((line) => {
-    if (hasBangla(line)) {
-      // a line with a Bangla name (e.g. the chosen member) is drawn as a picture
-      const img = banglaImage(line, { widthMm: maxW, fontPt: 10, color: [80, 80, 80] });
-      const k = Math.min(1, maxW / img.wMm);
-      const top = y + 1.5;
-      doc.addImage(img.dataUrl, 'PNG', 14 + off, top, img.wMm * k, img.hMm * k);
-      y = top + img.hMm * k - 1.3;
-      return;
-    }
-    doc.splitTextToSize(line, maxW).forEach((piece) => {
-      y += 5;
-      doc.text(piece, 14 + off, y);
-    });
-  });
+  doc.setFont('times', 'bold');
+  doc.setFontSize(21);
+  doc.setTextColor(...C.green);
+  doc.text('SADAQAH', tx, 20);
+  const sw = doc.getTextWidth('SADAQAH ');
+  doc.setTextColor(...C.gold);
+  doc.text('FUND', tx + sw, 20);
 
-  y = Math.max(y, 29) + 5;
-  doc.setDrawColor(...GOLD);
-  doc.setLineWidth(0.7);
-  doc.line(14, y, pageW - 14, y);
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8.5);
+  doc.setTextColor(...C.muted);
+  doc.text(TAGLINE, tx, 25.5);
+
+  // report title
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(...C.ink);
+  const titleLines = doc.splitTextToSize(title, pageW - tx - M - 38);
+  doc.text(titleLines, tx, 33);
+
+  // date, right aligned
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(...C.muted);
+  doc.text('GENERATED', pageW - M, 14, { align: 'right' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(...C.ink);
+  doc.text(dateLabel(new Date().toISOString()), pageW - M, 19.5, { align: 'right' });
+
+  const y = 34 + (titleLines.length - 1) * 5.5 + 5;
+  doc.setDrawColor(...C.gold);
+  doc.setLineWidth(0.5);
+  doc.line(M, y, pageW - M, y);
   return y + 5;
 }
 
-function addPageNumbers(doc) {
+// Labelled filter values (period, member, type...) in a light panel
+function drawFilters(doc, y, filters) {
+  const list = (filters || []).filter((f) => f && f[1] !== undefined && f[1] !== '');
+  if (!list.length) return y;
+  const pageW = doc.internal.pageSize.getWidth();
+  const contentW = pageW - M * 2;
+  const perRow = pageW > 250 ? 4 : 3;
+  const cols = Math.min(perRow, list.length);
+  const cellW = contentW / cols;
+  const rows = Math.ceil(list.length / cols);
+  const rowH = 11.5;
+
+  doc.setFillColor(...C.zebra);
+  doc.setDrawColor(...C.line);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(M, y, contentW, rows * rowH + 3, 2, 2, 'FD');
+
+  list.forEach(([label, value], i) => {
+    const x = M + 4 + (i % cols) * cellW;
+    const yy = y + 1.5 + Math.floor(i / cols) * rowH;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(...C.muted);
+    doc.text(String(label).toUpperCase(), x, yy + 4);
+
+    const text = String(value);
+    const maxW = cellW - 7;
+    if (hasBangla(text)) {
+      const img = banglaImage(text, { widthMm: maxW, fontPt: 9.5, color: C.ink, bold: true });
+      const k = Math.min(1, maxW / img.wMm);
+      doc.addImage(img.dataUrl, 'PNG', x, yy + 5, img.wMm * k, img.hMm * k);
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...C.ink);
+      doc.text(doc.splitTextToSize(text, maxW)[0], x, yy + 9);
+    }
+  });
+  return y + rows * rowH + 3 + 5;
+}
+
+// Big-number cards (records, totals...). `accent` cards use the gold tint.
+function drawKpis(doc, y, summary) {
+  const list = (summary || []).slice(0, 4);
+  if (!list.length) return y;
+  const pageW = doc.internal.pageSize.getWidth();
+  const gap = 4;
+  const w = (pageW - M * 2 - gap * (list.length - 1)) / list.length;
+  const h = 17;
+  list.forEach((k, i) => {
+    const x = M + i * (w + gap);
+    doc.setFillColor(...(k.accent ? C.goldSoft : C.white));
+    doc.setDrawColor(...(k.accent ? C.gold : C.line));
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, w, h, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...C.muted);
+    doc.text(String(k.label), x + 4, y + 6);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...(k.accent ? C.goldDark : C.greenDark));
+    doc.text(doc.splitTextToSize(String(k.value), w - 8)[0], x + 4, y + 13.2);
+  });
+  return y + h + 7;
+}
+
+function sectionTitle(doc, y, text) {
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(...C.greenDark);
+  doc.text(text, M, y + 3);
+  doc.setDrawColor(...C.gold);
+  doc.setLineWidth(0.6);
+  doc.line(M, y + 5, M + 14, y + 5);
+  return y + 9;
+}
+
+// Shared table look: green header, soft zebra rows, right-aligned money columns
+const tableLook = (numCols = [], boldLast = true) => ({
+  theme: 'plain',
+  margin: { left: M, right: M, top: 22, bottom: 18 },
+  styles: {
+    font: 'helvetica',
+    fontSize: 9,
+    cellPadding: { top: 2.9, bottom: 2.9, left: 3, right: 3 },
+    textColor: C.ink,
+    overflow: 'linebreak',
+    valign: 'middle',
+  },
+  headStyles: { fillColor: C.green, textColor: C.white, fontStyle: 'bold', fontSize: 8.5 },
+  alternateRowStyles: { fillColor: C.zebra },
+  footStyles: { fillColor: C.goldSoft, textColor: C.ink, fontStyle: 'bold', fontSize: 10 },
+  columnStyles: Object.fromEntries(
+    numCols.map((i, n) => [i, { halign: 'right', ...(boldLast && n === numCols.length - 1 ? { fontStyle: 'bold' } : {}) }])
+  ),
+  rowPageBreak: 'avoid',
+  showHead: 'everyPage',
+  showFoot: 'lastPage',
+  ...banglaTableHooks(),
+});
+
+// Page 2+ get a slim running header, every page gets a footer with page numbers
+function decoratePages(doc, title) {
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i);
-    doc.setFontSize(8);
-    doc.setTextColor(130);
-    doc.text(`Sadaqa Fund  |  Page ${i} of ${pages}`, pageW / 2, pageH - 8, { align: 'center' });
+    if (i > 1) {
+      doc.setFillColor(...C.green);
+      doc.rect(0, 0, pageW, 2, 'F');
+      doc.setFont('times', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...C.green);
+      doc.text('SADAQAH', M, 10);
+      const w = doc.getTextWidth('SADAQAH ');
+      doc.setTextColor(...C.gold);
+      doc.text('FUND', M + w, 10);
+      if (!hasBangla(title)) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(...C.muted);
+        doc.text(title, pageW - M, 10, { align: 'right' });
+      }
+      doc.setDrawColor(...C.line);
+      doc.setLineWidth(0.25);
+      doc.line(M, 13, pageW - M, 13);
+    }
+    doc.setDrawColor(...C.gold);
+    doc.setLineWidth(0.4);
+    doc.line(M, pageH - 12, pageW - M, pageH - 12);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...C.muted);
+    doc.text(`Sadaqah Fund  |  ${TAGLINE}`, M, pageH - 7.5);
+    doc.text(`Page ${i} of ${pages}`, pageW - M, pageH - 7.5, { align: 'right' });
   }
 }
 
-// A single table (whatever is on screen in History) as a PDF.
-// head: ['Month', ...]   body: array of row arrays (amounts already formatted)   total: optional number
-export async function downloadHistoryPdf({ title, filterText, head, body, total, extraTables = [], filename }) {
+// One report: header, filters, summary cards, optional small tables, the main table and a total.
+//   title        'Sadaqah received'
+//   filters      [['Period','All time'], ['Member','All members'], ...]
+//   summary      [{ label, value, accent? }]   (up to 4 cards)
+//   head / body  table headings and rows (money already formatted, e.g. with tk())
+//   numCols      column numbers shown right-aligned (money)
+//   total        number (adds a "Total" row) or null
+//   footerTotals [['Expected','Tk 1,000'], ...] shown in a strip under the table
+//   extraTables  [{ title, head, body, numCols }]
+//   orientation  'portrait' (default) or 'landscape'; always A4
+export async function downloadPdf({
+  title,
+  filters = [],
+  summary = [],
+  head,
+  body,
+  numCols = [],
+  total = null,
+  footerTotals = [],
+  extraTables = [],
+  orientation = 'portrait',
+  filename = 'sadaqah-report.pdf',
+}) {
   const logo = await loadLogo();
 
   // Only wait for the Bangla font when the report actually contains Bangla
-  if (hasBangla(JSON.stringify([head, body, filterText, extraTables]))) await loadBanglaFont();
+  if (hasBangla(JSON.stringify([head, body, filters, extraTables]))) await loadBanglaFont();
 
-  const doc = new jsPDF({ orientation: head.length > 5 ? 'landscape' : 'portrait' });
+  const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
 
-  let startY = drawHeader(doc, logo, `Sadaqa Fund - ${title}`, [
-    filterText,
-    `Generated: ${dateLabel(new Date().toISOString())}   |   Records: ${body.length}`,
-  ]);
+  let y = drawHeader(doc, logo, title);
+  y = drawFilters(doc, y, filters);
+  y = drawKpis(doc, y, summary);
 
-  // Optional small summary tables (for example "Total by member") before the full list
   for (const t of extraTables) {
-    if (startY > pageH - 50) {
+    if (y > pageH - 60) {
       doc.addPage();
-      startY = 16;
+      y = 22;
     }
-    doc.setFontSize(12);
-    doc.setTextColor(...GREEN);
-    doc.text(t.title, 14, startY + 2);
+    y = sectionTitle(doc, y, t.title);
     autoTable(doc, {
-      startY: startY + 5,
+      ...tableLook(t.numCols || [], false),
+      startY: y,
       head: [t.head],
       body: t.body,
-      headStyles: { fillColor: GREEN },
-      styles: { fontSize: 9 },
-      tableWidth: 110,
-      ...banglaTableHooks(),
+      tableWidth: Math.min(pageW - M * 2, 120),
     });
-    startY = doc.lastAutoTable.finalY + 10;
+    y = doc.lastAutoTable.finalY + 9;
   }
   if (extraTables.length) {
-    if (startY > pageH - 40) {
+    if (y > pageH - 50) {
       doc.addPage();
-      startY = 16;
+      y = 22;
     }
-    doc.setFontSize(12);
-    doc.setTextColor(...GREEN);
-    doc.text('All records', 14, startY + 2);
-    startY += 5;
+    y = sectionTitle(doc, y, 'All records');
   }
 
+  const amountCol = numCols.length ? numCols[numCols.length - 1] : head.length - 1;
   autoTable(doc, {
-    startY,
+    ...tableLook(numCols),
+    startY: y,
     head: [head],
-    body: body.length ? body : [[{ content: 'No records for these filters', colSpan: head.length }]],
+    body: body.length ? body : [[{ content: 'No records for these filters', colSpan: head.length, styles: { halign: 'center', textColor: C.muted } }]],
     foot:
       total !== null && total !== undefined && body.length
-        ? [[{ content: 'Total', colSpan: head.length - 1, styles: { halign: 'right' } }, tk(total)]]
+        ? [
+            [
+              { content: 'Total', colSpan: amountCol, styles: { halign: 'right' } },
+              { content: tk(total), styles: { halign: 'right' } },
+              ...Array.from({ length: head.length - amountCol - 1 }, () => ''),
+            ],
+          ]
         : undefined,
-    headStyles: { fillColor: GREEN },
-    footStyles: { fillColor: GOLD_SOFT, textColor: [30, 60, 40] },
-    styles: { fontSize: 9 },
-    ...banglaTableHooks(),
   });
+  y = doc.lastAutoTable.finalY + 8;
 
-  addPageNumbers(doc);
+  if (footerTotals.length && body.length) {
+    if (y > pageH - 34) {
+      doc.addPage();
+      y = 22;
+    }
+    const cols = footerTotals.length;
+    const w = (pageW - M * 2) / cols;
+    doc.setFillColor(...C.goldSoft);
+    doc.setDrawColor(...C.gold);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(M, y, pageW - M * 2, 14, 2, 2, 'FD');
+    footerTotals.forEach(([label, value], i) => {
+      const x = M + 5 + i * w;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...C.muted);
+      doc.text(String(label).toUpperCase(), x, y + 5.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(...C.ink);
+      doc.text(String(value), x, y + 11);
+    });
+  }
+
+  decoratePages(doc, title);
   doc.save(filename);
+}
+
+// Old name kept so any older code that still calls it keeps working
+export function downloadHistoryPdf({ title, filterText, ...rest }) {
+  return downloadPdf({ title, filters: filterText ? [['Filters', filterText]] : [], ...rest });
 }

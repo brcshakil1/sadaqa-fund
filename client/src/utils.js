@@ -59,3 +59,19 @@ export const resizeImage = (file, size = 200) =>
     };
     reader.readAsDataURL(file);
   });
+
+// ----- monthly target status (what the API sends in `status`) -----
+export const STATUS_LABEL = {
+  unpaid: 'Not donated',
+  partial: 'Partial',
+  paid: 'Paid',
+  extra: 'Paid + extra',
+  'no-target': 'Donated',
+};
+export const STATUS_CLASS = { unpaid: 'unpaid', partial: 'partial', paid: 'paid', extra: 'extra', 'no-target': 'no-target' };
+
+// Years offered in month pickers: 2020 up to next year
+export const yearOptions = () => {
+  const y = new Date().getFullYear();
+  return Array.from({ length: y + 1 - 2019 }, (_, i) => y + 1 - i);
+};

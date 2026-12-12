@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
-const { auth } = require('../middleware/auth');
+const { auth, clearUserCache } = require('../middleware/auth');
 const { wrap, httpError } = require('../utils/helpers');
 
 const publicUser = (u) => ({
@@ -12,6 +12,7 @@ const publicUser = (u) => ({
   photo: u.photo,
   address: u.address,
   profession: u.profession,
+  monthlyAmount: u.monthlyAmount || 0,
 });
 
 router.post(
@@ -27,7 +28,16 @@ router.post(
   })
 );
 
-router.get('/me', auth, (req, res) => res.json(publicUser(req.user)));
+// req.user is a light copy without the photo, so load the full profile once here
+router.get(
+  '/me',
+  auth,
+  wrap(async (req, res) => {
+    const u = await User.findById(req.user._id).select('-password').lean();
+    if (!u) throw httpError(401, 'Account not available');
+    res.json(publicUser(u));
+  })
+);
 
 router.put(
   '/password',
@@ -39,6 +49,7 @@ router.put(
     if (!(await user.checkPassword(String(currentPassword || '')))) throw httpError(400, 'Current password is wrong');
     user.password = String(newPassword);
     await user.save();
+    clearUserCache(user._id);
     res.json({ message: 'Password changed' });
   })
 );

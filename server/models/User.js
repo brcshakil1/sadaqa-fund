@@ -11,6 +11,8 @@ const userSchema = new mongoose.Schema(
     address: { type: String, default: '', trim: true },
     profession: { type: String, default: '', trim: true },
     active: { type: Boolean, default: true },
+    // Fixed amount (BDT) this member agreed to give every month. 0 = not set yet.
+    monthlyAmount: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true }
 );
