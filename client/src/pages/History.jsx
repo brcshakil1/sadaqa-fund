@@ -202,6 +202,16 @@ export default function History() {
         summary.push({ label: 'Monthly', value: tk(m) }, { label: 'Extra', value: tk(sum - m) });
       }
 
+      // Current fund balance: a live figure, not limited by the filters above
+      if (tab !== 'mine') {
+        try {
+          const bal = await api.get('/stats/summary');
+          summary.push({ label: 'Current fund balance', value: tk(bal.data.balance), accent: true });
+        } catch (_) {
+          /* if this fails, the PDF still downloads without the balance */
+        }
+      }
+
       await downloadPdf({
         title: meta.title,
         filters,
